@@ -1,53 +1,52 @@
-name: Build and Release Android APK
-
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Sjekk ut kildekode
-        uses: actions/checkout@v4
-
-      - name: Sett opp Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Sett opp Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-
-      - name: Klargjør og bygg Android-prosjekt
-        run: |
-          rm -rf android
-          flutter create . --platforms=android --org=no.arcticts --project-name=jaroby
-          flutter pub add mobile_scanner http url_launcher
-          sed -i 's/minSdkVersion = flutter.minSdkVersion/minSdkVersion = 21/g' android/app/build.gradle || true
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' android/app/build.gradle || true
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
-
-      - name: Kompiler APK
-        run: flutter build apk --release --no-tree-shake-icons
-
-      - name: Klargjør filnavn for utgivelse
-        run: cp build/app/outputs/flutter-apk/app-release.apk JAROBY.apk
-
-      - name: Opprett GitHub Release automatisk
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0
-          name: "JAROBY QR Analyzer v1.0.0"
-          body: "Offisiell release av JAROBY QR Analyzer for Android / GrapheneOS."
-          draft: false
-          prerelease: false
-          files: JAROBY.apk
+  void _handleAction() async {
+    final t = _texts[widget.currentLang]!;
+    if (_decodedData.startsWith('http://') || _decodedData.startsWith('https://')) {
+      if (_severity == 'DANGER') {
+        bool confirm = await showDialog(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('⚠️ Varsel'),
+                content: Text(t['confirmDanger']!),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Avbryt')),
+                  TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Fortsett')),
+                ],
+              ),
+            ) ??
+            false;
+        if (!confirm) return;
+      }
+      
+      try {
+        final uri = Uri.parse(_decodedData);
+        // Prøver først ekstern app (Vanadium/standardnettleser) uten sjekk for å omgå Android 11+ restriksjoner
+        bool launched = await launchUrl(
+          uri,
+          mode: LaunchMode.externalNonBrowserApplication,
+        );
+        
+        if (!launched) {
+          // Fallback til standard nettlesermodus
+          await launchUrl(
+            uri,
+            mode: LaunchMode.externalApplication,
+          );
+        }
+      } catch (e) {
+        // Dersom systemet nekter, kopier lenken og gi beskjed til brukeren
+        await Clipboard.setData(ClipboardData(text: _decodedData));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Kunne ikke åpne nettleser direkte. Lenken er kopiert til utklippstavlen!')),
+          );
+        }
+      }
+    } else {
+      await Clipboard.setData(ClipboardData(text: _decodedData));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Kopiert til utklippstavle / Copied')),
+        );
+      }
+    }
+  }
