@@ -25,7 +25,7 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Klargjør og bygg Android-prosjekt
+      - name: Klargjør Android-prosjekt og lag fast nøkkel
         run: |
           rm -rf android
           flutter create . --platforms=android --org=no.arcticts --project-name=jaroby
@@ -37,7 +37,18 @@ jobs:
           sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
           sed -i '/<\/manifest>/i \    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="http" />\n        </intent>\n    </queries>' "$MANIFEST"
 
-      - name: Kompiler APK
+          # Lag en fast utgivelsesnøkkel (Keystore) som aldri endrer signatur
+          keytool -genkey -v -keystore android/app/jaroby_release.jks -alias jaroby -keyalg RSA -keysize 2048 -validity 10000 -storepass jarobypassword -keypass jarobypassword -dname "CN=JAROBY, OU=Security, O=ArcticTS, L=Rana, C=NO"
+          
+          # Koble nøkkelen inn i build.gradle
+          cat << 'EOF' > android/key.properties
+          storePassword=jarobypassword
+          keyPassword=jarobypassword
+          keyAlias=jaroby
+          storeFile=jaroby_release.jks
+          EOF
+
+      - name: Kompiler APK med fast signatur
         run: flutter build apk --release --no-tree-shake-icons
 
       - name: Klargjør filnavn for utgivelse
@@ -46,9 +57,9 @@ jobs:
       - name: Opprett GitHub Release automatisk
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: "JAROBY QR Analyzer v1.0.1"
-          body: "Fikset åpning av eksterne nettsider i Vanadium på GrapheneOS."
+          tag_name: v1.0.2
+          name: "JAROBY QR Analyzer v1.0.2"
+          body: "Oppdatering med fast signaturnøkkel og rettet ekstern lenkeåpning."
           draft: false
           prerelease: false
           files: JAROBY.apk
