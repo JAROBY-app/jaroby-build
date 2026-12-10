@@ -9,7 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Sjekk ut kode
+      - name: Sjekk ut kildekode
         uses: actions/checkout@v4
 
       - name: Sett opp Java 17
@@ -23,24 +23,29 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Klargjør Android-prosjekt og rettigheter
+      - name: Klargjør og bygg komplett Android-prosjekt
         run: |
-          # Generer Android-mappen på nytt dersom noe mangler
-          flutter create . --platforms=android --org=no.arcticts
+          # 1. Fjern ufullstendig android-mappe for å unngå Gradle-konflikter
+          rm -rf android
           
-          # Forsikre at kamerarettigheter finnes i Manifestet
+          # 2. Generer en 100 % ren og gyldig Android-plattform
+          flutter create . --platforms=android --org=no.arcticts --project-name=jaroby
+          
+          # 3. Legg til nødvendige pakker
+          flutter pub add mobile_scanner http url_launcher
+          
+          # 4. Sett minSdkVersion til 21 (påkrevd for kamera/skanner)
+          sed -i 's/minSdkVersion = flutter.minSdkVersion/minSdkVersion = 21/g' android/app/build.gradle || true
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' android/app/build.gradle || true
+          
+          # 5. Legg til kamera- og internett-rettigheter i AndroidManifest.xml
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
-          fi
-          
-          # Hent avhengigheter
-          flutter pub get
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
 
-      - name: Bygg APK
+      - name: Kompiler APK
         run: flutter build apk --release --no-tree-shake-icons
 
-      - name: Last opp APK
+      - name: Last opp ferdig APK
         uses: actions/upload-artifact@v4
         with:
           name: JAROBY-QR-Analyzer-APK
