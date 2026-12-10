@@ -9,11 +9,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Hent kildekode
+      - name: Sjekk ut kode
         uses: actions/checkout@v4
 
       - name: Sett opp Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -23,15 +23,24 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Reparer og generer Android-struktur
+      - name: Klargjør Android-prosjekt og rettigheter
         run: |
+          # Generer Android-mappen på nytt dersom noe mangler
           flutter create . --platforms=android --org=no.arcticts
+          
+          # Forsikre at kamerarettigheter finnes i Manifestet
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
+          fi
+          
+          # Hent avhengigheter
           flutter pub get
 
       - name: Bygg APK
-        run: flutter build apk --release
+        run: flutter build apk --release --no-tree-shake-icons
 
-      - name: Last opp ferdig APK
+      - name: Last opp APK
         uses: actions/upload-artifact@v4
         with:
           name: JAROBY-QR-Analyzer-APK
