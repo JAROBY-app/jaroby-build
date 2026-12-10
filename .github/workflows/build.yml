@@ -13,7 +13,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Sett opp Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -23,8 +23,10 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Hent pakker
-        run: flutter pub get
+      - name: Reparer og generer Android-struktur
+        run: |
+          flutter create . --platforms=android --org=no.arcticts
+          flutter pub get
 
       - name: Bygg APK
         run: flutter build apk --release
