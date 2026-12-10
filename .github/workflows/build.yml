@@ -1,9 +1,12 @@
-name: Build Android APK
+name: Build and Release Android APK
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,30 +26,28 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Klargjør og bygg komplett Android-prosjekt
+      - name: Klargjør og bygg Android-prosjekt
         run: |
-          # 1. Fjern ufullstendig android-mappe for å unngå Gradle-konflikter
           rm -rf android
-          
-          # 2. Generer en 100 % ren og gyldig Android-plattform
           flutter create . --platforms=android --org=no.arcticts --project-name=jaroby
-          
-          # 3. Legg til nødvendige pakker
           flutter pub add mobile_scanner http url_launcher
-          
-          # 4. Sett minSdkVersion til 21 (påkrevd for kamera/skanner)
           sed -i 's/minSdkVersion = flutter.minSdkVersion/minSdkVersion = 21/g' android/app/build.gradle || true
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' android/app/build.gradle || true
-          
-          # 5. Legg til kamera- og internett-rettigheter i AndroidManifest.xml
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
 
       - name: Kompiler APK
         run: flutter build apk --release --no-tree-shake-icons
 
-      - name: Last opp ferdig APK
-        uses: actions/upload-artifact@v4
+      - name: Klargjør filnavn for utgivelse
+        run: cp build/app/outputs/flutter-apk/app-release.apk JAROBY.apk
+
+      - name: Opprett GitHub Release automatisk
+        uses: softprops/action-gh-release@v2
         with:
-          name: JAROBY-QR-Analyzer-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          tag_name: v1.0.0
+          name: "JAROBY QR Analyzer v1.0.0"
+          body: "Offisiell release av JAROBY QR Analyzer for Android / GrapheneOS."
+          draft: false
+          prerelease: false
+          files: JAROBY.apk
