@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Sett opp Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -33,21 +33,29 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Forbered Flutter-prosjekt
+      - name: Opprett Android-prosjekt (ikke-destruktiv)
         run: |
-          mkdir -p /tmp/backup
-          cp pubspec.yaml /tmp/backup/
-          cp -r lib /tmp/backup/
+          mkdir -p /tmp/shield_backup
+          cp pubspec.yaml /tmp/shield_backup/
+          cp -r lib /tmp/shield_backup/
+          
+          # Generer Android-plattformen rent
           flutter create --platforms=android --org com.jaroby.shield .
-          cp /tmp/backup/pubspec.yaml .
+          
+          # Gjenopprett kildefilene uendret
+          cp /tmp/shield_backup/pubspec.yaml ./pubspec.yaml
           rm -rf lib
-          cp -r /tmp/backup/lib .
+          cp -r /tmp/shield_backup/lib ./lib
+          
           flutter pub get
 
-      - name: Opprett deterministisk Keystore
+      - name: Generer deterministisk Keystore og key.properties
         run: |
+          KEYSTORE_DIR="$GITHUB_WORKSPACE/android/app"
+          mkdir -p "$KEYSTORE_DIR"
+          
           keytool -genkeypair -v \
-            -keystore android/app/jaroby_release.keystore \
+            -keystore "$KEYSTORE_DIR/jaroby_release.keystore" \
             -alias jaroby_release_key \
             -keyalg RSA \
             -keysize 2048 \
@@ -56,16 +64,42 @@ jobs:
             -keypass "JarobyDeterministicBuildSecret2025" \
             -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
 
-      - name: Skriv herdet AndroidManifest.xml
-        run: |
-          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="com.jaroby.shield">
+          cat << 'EOF' > android/key.properties
+          storePassword=JarobyDeterministicBuildSecret2025
+          keyPassword=JarobyDeterministicBuildSecret2025
+          keyAlias=jaroby_release_key
+          storeFile=jaroby_release.keystore
+          EOF
 
+      - name: Tilpass Android Manifest og Gradle (Sikkerhetsherding)
+        run: |
+          # 1. Oppdater AndroidManifest.xml robust via Python
+          python3 - << 'PYEOF'
+          import os
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  content = f.read()
+
+              # Sikkerhetsinnstillinger for application-tag
+              content = content.replace('android:allowBackup="true"', 'android:allowBackup="false"')
+              if 'android:allowBackup="false"' not in content:
+                  content = content.replace('<application', '<application android:allowBackup="false"')
+              if 'android:usesCleartextTraffic' not in content:
+                  content = content.replace('<application', '<application android:usesCleartextTraffic="false"')
+
+              # Tillatelser
+              permissions = """
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
+              """
+              if 'android.permission.INTERNET' not in content:
+                  content = content.replace('<application', permissions + '\n    <application')
 
+              # Nettleser-queries for GrapheneOS/Vanadium
+              queries = """
               <queries>
                   <intent>
                       <action android:name="android.intent.action.VIEW" />
@@ -76,113 +110,67 @@ jobs:
                       <data android:scheme="http" />
                   </intent>
               </queries>
+              """
+              if '<queries>' not in content:
+                  content = content.replace('</manifest>', queries + '\n</manifest>')
 
-              <application
-                  android:label="Jaroby Shield"
-                  android:name="${applicationName}"
-                  android:icon="@mipmap/ic_launcher"
-                  android:allowBackup="false"
-                  android:usesCleartextTraffic="false">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:launchMode="singleTop"
-                      android:taskAffinity=""
-                      android:theme="@style/LaunchTheme"
-                      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-                      android:hardwareAccelerated="true"
-                      android:windowSoftInputMode="adjustResize">
-                      <meta-data
-                        android:name="io.flutter.embedding.android.NormalTheme"
-                        android:resource="@style/NormalTheme"
-                        />
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-                  <meta-data
-                      android:name="flutterEmbedding"
-                      android:value="2" />
-              </application>
-          </manifest>
-          EOF
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(content)
+          PYEOF
 
-      - name: Konfigurer Gradle med minSdk 21 og Signering
-        run: |
-          cat << 'EOF' > android/app/build.gradle
-          plugins {
-              id "com.android.application"
-              id "kotlin-android"
-              id "dev.flutter.flutter-gradle-plugin"
+          # 2. Sikre release-signering i build.gradle
+          python3 - << 'PYEOF'
+          import os
+
+          gradle_path = "android/app/build.gradle"
+          if os.path.exists(gradle_path):
+              with open(gradle_path, "r", encoding="utf-8") as f:
+                  lines = f.readlines()
+
+              new_lines = []
+              key_props_block = """
+          def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
           }
-
-          def localProperties = new Properties()
-          def localPropertiesFile = rootProject.file('local.properties')
-          if (localPropertiesFile.exists()) {
-              localPropertiesFile.withReader('UTF-8') { reader ->
-                  localProperties.load(reader)
-              }
-          }
-
-          def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
-          if (flutterVersionCode == null) {
-              flutterVersionCode = '1'
-          }
-
-          def flutterVersionName = localProperties.getProperty('flutter.versionName')
-          if (flutterVersionName == null) {
-              flutterVersionName = '1.0'
-          }
-
-          android {
-              namespace "com.jaroby.shield"
-              compileSdk 34
-              ndkVersion flutter.ndkVersion
-
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-
-              kotlinOptions {
-                  jvmTarget = '17'
-              }
-
-              sourceSets {
-                  main.java.srcDirs += 'src/main/kotlin'
-              }
-
-              defaultConfig {
-                  applicationId "com.jaroby.shield"
-                  minSdk 21
-                  targetSdk 34
-                  versionCode flutterVersionCode.toInteger()
-                  versionName flutterVersionName
-              }
-
-              signingConfigs {
+          """
+              signing_config_block = """
                   release {
-                      storeFile file('jaroby_release.keystore')
-                      storePassword 'JarobyDeterministicBuildSecret2025'
-                      keyAlias 'jaroby_release_key'
-                      keyPassword 'JarobyDeterministicBuildSecret2025'
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+                      storePassword keystoreProperties['storePassword']
                   }
-              }
+          """
+              added_props = False
+              for line in lines:
+                  if not added_props and ("android {" in line or "plugins {" in line):
+                      new_lines.append(key_props_block)
+                      added_props = True
+                  
+                  if "signingConfigs {" in line:
+                      new_lines.append(line)
+                      new_lines.append(signing_config_block)
+                      continue
 
-              buildTypes {
-                  release {
-                      signingConfig signingConfigs.release
-                      minifyEnabled false
-                      shrinkResources false
-                  }
-              }
-          }
+                  if "signingConfig signingConfigs.debug" in line:
+                      new_lines.append(line.replace("signingConfigs.debug", "signingConfigs.release"))
+                      continue
 
-          flutter {
-              source '../..'
-          }
-          EOF
+                  # Sikre at minSdk er minst 21
+                  if "minSdkVersion" in line:
+                      new_lines.append("        minSdkVersion 21\n")
+                      continue
+                  if "minSdk =" in line:
+                      new_lines.append("        minSdk = 21\n")
+                      continue
+
+                  new_lines.append(line)
+
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.writelines(new_lines)
+          PYEOF
 
       - name: Kompiler Release APK
         run: flutter build apk --release --no-tree-shake-icons
@@ -192,8 +180,10 @@ jobs:
           mkdir -p build/dist
           cp build/app/outputs/flutter-apk/app-release.apk build/dist/jaroby_shield.apk
           sha256sum build/dist/jaroby_shield.apk > build/dist/jaroby_shield.apk.sha256
+          echo "SHA-256 for release:"
+          cat build/dist/jaroby_shield.apk.sha256
 
-      - name: Publiser Release til GitHub (Obtainium)
+      - name: Publiser til GitHub Releases (Obtainium)
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
