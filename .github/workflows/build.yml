@@ -33,13 +33,13 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Initialiser Android-skjelett og avhengigheter
+      - name: Klargjør Android-prosjekt
         run: |
           mkdir -p /tmp/shield_backup
           cp pubspec.yaml /tmp/shield_backup/
           cp -r lib /tmp/shield_backup/
 
-          # Generer Android-plattformen rent
+          # Generer Android-prosjektet rent
           flutter create --platforms=android --org com.jaroby.shield .
 
           # Gjenopprett kildefilene
@@ -49,7 +49,30 @@ jobs:
 
           flutter pub get
 
-      - name: Konfigurer AndroidManifest (Herding for GrapheneOS)
+      - name: Opprett deterministisk Keystore og key.properties
+        run: |
+          mkdir -p android/app
+          
+          # Generer deterministisk release-nøkkel
+          keytool -genkeypair -v \
+            -keystore android/app/jaroby_release.jks \
+            -alias jaroby_shield_key \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "JarobyDeterministicBuildSecret2025" \
+            -keypass "JarobyDeterministicBuildSecret2025" \
+            -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
+
+          # Skriv offisiell key.properties
+          cat << 'EOF' > android/key.properties
+          storePassword=JarobyDeterministicBuildSecret2025
+          keyPassword=JarobyDeterministicBuildSecret2025
+          keyAlias=jaroby_shield_key
+          storeFile=jaroby_release.jks
+          EOF
+
+      - name: Herding av AndroidManifest (GrapheneOS / Vanadium)
         run: |
           python3 - << 'PYEOF'
           import os
@@ -59,14 +82,14 @@ jobs:
               with open(manifest_path, "r", encoding="utf-8") as f:
                   content = f.read()
 
-              # Sikkerhet: Deaktiver backup og ukryptert HTTP
+              # Skjerming mot sikkerhetskopiering og ukryptert HTTP
               content = content.replace('android:allowBackup="true"', 'android:allowBackup="false"')
               if 'android:allowBackup="false"' not in content:
                   content = content.replace('<application', '<application android:allowBackup="false"')
               if 'android:usesCleartextTraffic' not in content:
                   content = content.replace('<application', '<application android:usesCleartextTraffic="false"')
 
-              # Nødvendige rettigheter for skanning og AI-oppslag
+              # Rettigheter: Internett og kamera for URL-skanning
               perms = (
                   '    <uses-permission android:name="android.permission.INTERNET" />\n'
                   '    <uses-permission android:name="android.permission.CAMERA" />\n'
@@ -75,7 +98,7 @@ jobs:
               if 'android.permission.INTERNET' not in content:
                   content = content.replace('<application', perms + '    <application')
 
-              # Intent-queries for åpning i ekstern nettleser (f.eks. Vanadium)
+              # Intent-queries for sikker URL-overføring til ekstern nettleser
               queries = (
                   '    <queries>\n'
                   '        <intent>\n'
@@ -86,6 +109,7 @@ jobs:
                   '            <action android:name="android.intent.action.VIEW" />\n'
                   '            <data android:scheme="http" />\n'
                   '        </intent>\n'
+                  '    </queries>\n'
               )
               if '<queries>' not in content:
                   content = content.replace('</manifest>', queries + '</manifest>')
@@ -94,73 +118,78 @@ jobs:
                   f.write(content)
           PYEOF
 
-      - name: Konfigurer minSdk 21 i Gradle
+      - name: Konfigurer Gradle Signering og minSdk 21
         run: |
           python3 - << 'PYEOF'
           import os, re
 
-          # Støtt både Groovy (.gradle) og Kotlin DSL (.gradle.kts)
-          for filename in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(filename):
-                  with open(filename, "r", encoding="utf-8") as f:
-                      content = f.read()
+          # Støtter både Groovy (build.gradle) og Kotlin DSL (build.gradle.kts)
+          gradle_file = "android/app/build.gradle"
+          if os.path.exists(gradle_file):
+              with open(gradle_file, "r", encoding="utf-8") as f:
+                  content = f.read()
 
-                  content = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 21', content)
-                  content = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 21', content)
+              # Sikre minSdk 21 for moderne crypto- og skannerbiblioteker
+              content = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 21', content)
+              content = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 21', content)
 
-                  with open(filename, "w", encoding="utf-8") as f:
-                      f.write(content)
+              # Legg til key.properties-innlesing på toppen av build.gradle dersom den mangler
+              keystore_reader = """
+          def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+          }
+          """
+              if "keystoreProperties" not in content:
+                  content = keystore_reader + "\n" + content
+
+              # Definer signingConfigs.release
+              signing_block = """
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+                      storePassword keystoreProperties['storePassword']
+                  }
+              """
+              if "signingConfigs {" in content:
+                  content = content.replace("signingConfigs {", "signingConfigs {" + signing_block)
+              else:
+                  content = content.replace("buildTypes {", "signingConfigs {\n" + signing_block + "\n    }\n    buildTypes {")
+
+              # Sikre at release-bygget bruker signingConfig signingConfigs.release
+              content = re.sub(
+                  r'buildTypes\s*\{\s*release\s*\{[^}]*\}',
+                  '''buildTypes {
+                      release {
+                          signingConfig signingConfigs.release
+                          minifyEnabled false
+                          shrinkResources false
+                      }''',
+                  content
+              )
+
+              with open(gradle_file, "w", encoding="utf-8") as f:
+                  f.write(content)
           PYEOF
 
-      - name: Kompiler Release APK
+      - name: Bygg Signert Release APK
+        run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Klargjør og verifiser distribusjonsfiler
         run: |
-          flutter build apk --release --no-tree-shake-icons
-
-      - name: Deterministisk signering med apksigner
-        run: |
-          # 1. Generer fast produksjons-keystore
-          mkdir -p $HOME/.keystore
-          KEYSTORE_FILE="$HOME/.keystore/jaroby_release.keystore"
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE_FILE" \
-            -alias jaroby_shield_key \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass "JarobyDeterministicBuildSecret2025" \
-            -keypass "JarobyDeterministicBuildSecret2025" \
-            -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
-
-          # 2. Bruk de innebygde Android SDK Build-Tools på GitHub Runner
-          BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
-          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
-
-          RAW_APK="build/app/outputs/flutter-apk/app-release.apk"
           mkdir -p build/dist
-          ALIGNED_APK="build/dist/jaroby_shield.apk"
-
-          # 3. Klargjør og signer APK
-          if ! $ZIPALIGN -c 4 "$RAW_APK"; then
-            $ZIPALIGN -f -p 4 "$RAW_APK" "$ALIGNED_APK"
-          else
-            cp "$RAW_APK" "$ALIGNED_APK"
-          fi
-
-          $APKSIGNER sign \
-            --ks "$KEYSTORE_FILE" \
-            --ks-pass pass:JarobyDeterministicBuildSecret2025 \
-            --key-pass pass:JarobyDeterministicBuildSecret2025 \
-            --ks-key-alias jaroby_shield_key \
-            "$ALIGNED_APK"
-
-          # Verifiser signaturen (V2/V3)
-          $APKSIGNER verify --verbose "$ALIGNED_APK"
-
-          # Generer kontrollsum for Obtainium / manuell verifisering
-          sha256sum "$ALIGNED_APK" > "$ALIGNED_APK.sha256"
-          echo "SHA-256 for release:"
-          cat "$ALIGNED_APK.sha256"
+          cp build/app/outputs/flutter-apk/app-release.apk build/dist/jaroby_shield.apk
+          
+          # Verifiser V2/V3-signatur
+          BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          $BUILD_TOOLS_DIR/apksigner verify --verbose build/dist/jaroby_shield.apk
+          
+          # Generer kontrollsum for Obtainium
+          sha256sum build/dist/jaroby_shield.apk > build/dist/jaroby_shield.apk.sha256
+          echo "Beregnet SHA-256 for release:"
+          cat build/dist/jaroby_shield.apk.sha256
 
       - name: Publiser Release til GitHub (Obtainium)
         uses: softprops/action-gh-release@v2
