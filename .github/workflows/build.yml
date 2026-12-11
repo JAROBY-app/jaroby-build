@@ -33,49 +33,52 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Klargjør Android-prosjekt
+      - name: Generer og herd Android-plattform
         run: |
+          # 1. Ta sikkerhetskopi av kildekode og pubspec
           mkdir -p /tmp/shield_backup
           cp pubspec.yaml /tmp/shield_backup/
           cp -r lib /tmp/shield_backup/
 
-          # Generer Android-plattformen rent
+          # 2. Opprett Android-prosjektet fra bunnen
           flutter create --platforms=android --org com.jaroby.shield .
 
-          # Gjenopprett kildefilene
+          # 3. Gjenopprett kildekode
           cp /tmp/shield_backup/pubspec.yaml ./pubspec.yaml
           rm -rf lib
           cp -r /tmp/shield_backup/lib ./lib
 
+          # 4. Hent pakker
           flutter pub get
 
-      - name: Herding av AndroidManifest (GrapheneOS / Vanadium)
+      - name: Sikkerhetsherding og SDK-konfigurasjon
         run: |
-          python3 - << 'PYEOF'
-          import os
+          python3 - << 'EOF'
+          import os, re
 
+          # 1. Konfigurer AndroidManifest.xml (GrapheneOS / Vanadium / Offline)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r", encoding="utf-8") as f:
-                  content = f.read()
+                  m = f.read()
 
-              # Sikkerhet: Deaktiver backup og ukryptert HTTP
-              content = content.replace('android:allowBackup="true"', 'android:allowBackup="false"')
-              if 'android:allowBackup="false"' not in content:
-                  content = content.replace('<application', '<application android:allowBackup="false"')
-              if 'android:usesCleartextTraffic' not in content:
-                  content = content.replace('<application', '<application android:usesCleartextTraffic="false"')
+              # Sikkerhetsparametere
+              m = m.replace('android:allowBackup="true"', 'android:allowBackup="false"')
+              if 'android:allowBackup="false"' not in m:
+                  m = m.replace('<application', '<application android:allowBackup="false"')
+              if 'android:usesCleartextTraffic' not in m:
+                  m = m.replace('<application', '<application android:usesCleartextTraffic="false"')
 
-              # Nødvendige rettigheter for skanning og AI-oppslag
+              # Nødvendige rettigheter for URL-skanning
               perms = (
                   '    <uses-permission android:name="android.permission.INTERNET" />\n'
                   '    <uses-permission android:name="android.permission.CAMERA" />\n'
                   '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
               )
-              if 'android.permission.INTERNET' not in content:
-                  content = content.replace('<application', perms + '    <application')
+              if 'android.permission.INTERNET' not in m:
+                  m = m.replace('<application', perms + '    <application')
 
-              # Intent-queries for sikker åpning i herdet nettleser
+              # Intent-queries for åpning i ekstern nettleser (Vanadium)
               queries = (
                   '    <queries>\n'
                   '        <intent>\n'
@@ -86,37 +89,37 @@ jobs:
                   '            <action android:name="android.intent.action.VIEW" />\n'
                   '            <data android:scheme="http" />\n'
                   '        </intent>\n'
+                  '    </queries>\n'
               )
-              if '<queries>' not in content:
-                  content = content.replace('</manifest>', queries + '</manifest>')
+              if '<queries>' not in m:
+                  m = m.replace('</manifest>', queries + '</manifest>')
 
               with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(content)
-          PYEOF
+                  f.write(m)
 
-      - name: Konfigurer minSdk 21 trygt
-        run: |
-          python3 - << 'PYEOF'
-          import os, re
+          # 2. Tving compileSdk 34 og minSdk 21 i build.gradle
+          gradle_files = ["android/app/build.gradle", "android/app/build.gradle.kts"]
+          for g in gradle_files:
+              if os.path.exists(g):
+                  with open(g, "r", encoding="utf-8") as f:
+                      content = f.read()
+                  
+                  content = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', content)
+                  content = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', content)
+                  content = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 21', content)
+                  content = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 21', content)
+                  
+                  with open(g, "w", encoding="utf-8") as f:
+                      f.write(content)
+          EOF
 
-          # Håndter både Groovy og Kotlin DSL uten å ødelegge strukturen
-          for path in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(path):
-                  with open(path, "r", encoding="utf-8") as f:
-                      txt = f.read()
-                  txt = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 21', txt)
-                  txt = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 21', txt)
-                  with open(path, "w", encoding="utf-8") as f:
-                      f.write(txt)
-          PYEOF
-
-      - name: Kompiler Release APK
+      - name: Kompiler APK
         run: |
           flutter build apk --release --no-tree-shake-icons
 
-      - name: Deterministisk signering og verifisering (apksigner)
+      - name: Deterministisk Signering (apksigner V2/V3)
         run: |
-          # 1. Opprett en deterministisk nøkkel
+          # 1. Opprett en fast release-nøkkel
           KEYSTORE_FILE="$HOME/jaroby_release.jks"
           keytool -genkeypair -v \
             -keystore "$KEYSTORE_FILE" \
@@ -128,21 +131,17 @@ jobs:
             -keypass "JarobyDeterministicBuildSecret2025" \
             -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
 
-          # 2. Lokaliser APK som ble generert av Flutter
-          APK_PATH=$(find build/app/outputs/flutter-apk -type f -name "*.apk" | head -n 1)
-          echo "Fant bygget APK på: $APK_PATH"
+          # 2. Finn den genererte APK-en uansett internt filnavn
+          APK_RAW=$(find build/app/outputs/flutter-apk -type f -name "*.apk" | head -n 1)
+          echo "Fant bygget binærfil: $APK_RAW"
 
-          # 3. Klargjør distribusjonsmappe
           mkdir -p build/dist
-          TARGET_APK="build/dist/jaroby_shield.apk"
-          cp "$APK_PATH" "$TARGET_APK"
+          DIST_APK="build/dist/jaroby_shield.apk"
+          cp "$APK_RAW" "$DIST_APK"
 
-          # 4. Hent offisielle Android SDK-verktøy fra runneren
+          # 3. Signer med Android SDK apksigner
           BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
-
-          # 5. Signer APK-en med v2 og v3-signatur
-          $APKSIGNER sign \
+          $BUILD_TOOLS_DIR/apksigner sign \
             --ks "$KEYSTORE_FILE" \
             --ks-pass pass:JarobyDeterministicBuildSecret2025 \
             --key-pass pass:JarobyDeterministicBuildSecret2025 \
@@ -150,17 +149,17 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            "$TARGET_APK"
+            "$DIST_APK"
 
-          # 6. Verifiser signaturen
-          $APKSIGNER verify --verbose "$TARGET_APK"
+          # 4. Verifiser integritet
+          $BUILD_TOOLS_DIR/apksigner verify --verbose "$DIST_APK"
 
-          # 7. Lag SHA-256 sjekksum
-          sha256sum "$TARGET_APK" > "$TARGET_APK.sha256"
-          echo "SHA-256 verifisert:"
-          cat "$TARGET_APK.sha256"
+          # 5. Generer SHA-256 kontrollsum for Obtainium
+          sha256sum "$DIST_APK" > "$DIST_APK.sha256"
+          echo "Fullført! SHA-256 for installasjonsfil:"
+          cat "$DIST_APK.sha256"
 
-      - name: Publiser Release til GitHub (Obtainium)
+      - name: Publiser til GitHub Releases (Obtainium)
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
