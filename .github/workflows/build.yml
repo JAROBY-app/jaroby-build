@@ -1,65 +1,154 @@
-name: Build and Release Android APK
+name: Build and Release Hardened APK
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
+    name: Build Universal Release APK
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+
     steps:
-      - name: Sjekk ut kildekode
+      - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Sett opp Java 17
+      - name: Set up Java Development Kit (JDK 17)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Sett opp Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          cache: true
 
-      - name: Klargjør Android-prosjekt og lag fast nøkkel
+      - name: Verify Flutter & Fetch Dependencies
         run: |
-          rm -rf android
-          flutter create . --platforms=android --org=no.arcticts --project-name=jaroby
-          flutter pub add mobile_scanner http url_launcher
-          sed -i 's/minSdkVersion = flutter.minSdkVersion/minSdkVersion = 21/g' android/app/build.gradle || true
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' android/app/build.gradle || true
-          
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
-          sed -i '/<\/manifest>/i \    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="http" />\n        </intent>\n    </queries>' "$MANIFEST"
+          flutter --version
+          flutter pub get
 
-          # Lag en fast utgivelsesnøkkel (Keystore) som aldri endrer signatur
-          keytool -genkey -v -keystore android/app/jaroby_release.jks -alias jaroby -keyalg RSA -keysize 2048 -validity 10000 -storepass jarobypassword -keypass jarobypassword -dname "CN=JAROBY, OU=Security, O=ArcticTS, L=Rana, C=NO"
-          
-          # Koble nøkkelen inn i build.gradle
+      - name: Non-destructive Android Skeleton Generation
+        run: |
+          if [ ! -d "android" ]; then
+            echo "Generating clean Android wrapper..."
+            cp pubspec.yaml pubspec.yaml.bak
+            flutter create --platforms=android --org com.jaroby.shield .
+            mv pubspec.yaml.bak pubspec.yaml
+            flutter pub get
+          fi
+
+      - name: Configure Deterministic Release Signing Keystore
+        run: |
+          KEYSTORE_PATH="android/app/release.keystore"
+          if [ ! -f "$KEYSTORE_PATH" ]; then
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -alias jaroby_release_key \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "JarobyDeterministicBuildSecret2025" \
+              -keypass "JarobyDeterministicBuildSecret2025" \
+              -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
+          fi
+
           cat << 'EOF' > android/key.properties
-          storePassword=jarobypassword
-          keyPassword=jarobypassword
-          keyAlias=jaroby
-          storeFile=jaroby_release.jks
+          storePassword=JarobyDeterministicBuildSecret2025
+          keyPassword=JarobyDeterministicBuildSecret2025
+          keyAlias=jaroby_release_key
+          storeFile=release.keystore
           EOF
 
-      - name: Kompiler APK med fast signatur
-        run: flutter build apk --release --no-tree-shake-icons
+      - name: Harden AndroidManifest and Build Configurations
+        run: |
+          APP_BUILD_GRADLE="android/app/build.gradle"
+          APP_BUILD_GRADLE_KTS="android/app/build.gradle.kts"
 
-      - name: Klargjør filnavn for utgivelse
-        run: cp build/app/outputs/flutter-apk/app-release.apk JAROBY.apk
+          # Håndter både Groovy og Kotlin DSL for minSdk / signing
+          if [ -f "$APP_BUILD_GRADLE" ]; then
+            sed -i 's/minSdkVersion.*/minSdkVersion 21/g' "$APP_BUILD_GRADLE"
+            sed -i 's/minSdk =.*/minSdk = 21/g' "$APP_BUILD_GRADLE"
+            
+            # Koble til signaturnøkkel i Groovy dersom det mangler
+            if ! grep -q "signingConfigs.release" "$APP_BUILD_GRADLE"; then
+              sed -i '/buildTypes {/i \
+    signingConfigs {\
+        release {\
+            storeFile file("release.keystore")\
+            storePassword "JarobyDeterministicBuildSecret2025"\
+            keyAlias "jaroby_release_key"\
+            keyPassword "JarobyDeterministicBuildSecret2025"\
+        }\
+    }' "$APP_BUILD_GRADLE"
+              sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.release/g' "$APP_BUILD_GRADLE"
+            fi
+          fi
 
-      - name: Opprett GitHub Release automatisk
+          if [ -f "$APP_BUILD_GRADLE_KTS" ]; then
+            sed -i 's/minSdk =.*/minSdk = 21/g' "$APP_BUILD_GRADLE_KTS"
+          fi
+
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            # Legg til tillatelser
+            sed -i '/<manifest/a \    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />' "$MANIFEST"
+            
+            # Sikre lukkede sikkerhetspolicyer i <application>
+            sed -i 's/android:allowBackup="true"/android:allowBackup="false"/g' "$MANIFEST"
+            if ! grep -q 'android:usesCleartextTraffic' "$MANIFEST"; then
+              sed -i 's/<application/<application android:usesCleartextTraffic="false" android:allowBackup="false"/g' "$MANIFEST"
+            fi
+
+            # Injiser <queries> for ekstern nettleserstøtte under Android 11+ (API 30+)
+            if ! grep -q '<queries>' "$MANIFEST"; then
+              sed -i '/<\/manifest>/i \
+    <queries>\
+        <intent>\
+            <action android:name="android.intent.action.VIEW" />\
+            <category android:name="android.intent.category.BROWSABLE" />\
+            <data android:scheme="https" />\
+        </intent>\
+        <intent>\
+            <action android:name="android.intent.action.VIEW" />\
+            <category android:name="android.intent.category.BROWSABLE" />\
+            <data android:scheme="http" />\
+        </intent>\
+    </queries>' "$MANIFEST"
+            fi
+          fi
+
+      - name: Compile Universal Release APK
+        run: flutter build apk --release
+
+      - name: Prepare Clean Release Binary
+        run: |
+          mkdir -p build/dist
+          cp build/app/outputs/flutter-apk/app-release.apk build/dist/jaroby_shield.apk
+          sha256sum build/dist/jaroby_shield.apk > build/dist/jaroby_shield.apk.sha256
+          echo "SHA256 sjekksum:"
+          cat build/dist/jaroby_shield.apk.sha256
+
+      - name: Publish GitHub Release (Compatible with Obtainium)
         uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
-          tag_name: v1.0.2
-          name: "JAROBY QR Analyzer v1.0.2"
-          body: "Oppdatering med fast signaturnøkkel og rettet ekstern lenkeåpning."
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Continuous Release' }}
           draft: false
           prerelease: false
-          files: JAROBY.apk
+          files: |
+            build/dist/jaroby_shield.apk
+            build/dist/jaroby_shield.apk.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
