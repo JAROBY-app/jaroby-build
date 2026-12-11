@@ -1,4 +1,4 @@
-name: Build and Release Hardened APK
+name: Build and Release APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
       - main
       - master
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -21,168 +21,52 @@ jobs:
       - name: Sjekk ut kildekode
         uses: actions/checkout@v4
 
-      - name: Klargjør Java 17
-        uses: actions/setup-java@v4
+      - name: Sett opp Java 17
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: "17"
 
-      - name: Klargjør Flutter
+      - name: Sett opp Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: 'stable'
+          channel: stable
           cache: true
 
-      - name: Generer Android-plattform rent
+      - name: Generer Android-plattform (ikke-destruktivt)
         run: |
           mkdir -p /tmp/shield_backup
           cp pubspec.yaml /tmp/shield_backup/
           cp -r lib /tmp/shield_backup/
 
-          # Generer Android-skjelettet
           flutter create --platforms=android --org com.jaroby.shield .
 
-          # Gjenopprett kildefilene
           cp /tmp/shield_backup/pubspec.yaml ./pubspec.yaml
           rm -rf lib
           cp -r /tmp/shield_backup/lib ./lib
 
           flutter pub get
 
-      - name: Opprett deterministisk Keystore
+      - name: Bygg APK (release)
         run: |
-          # Opprett nøkkel i standard Android-mappe
-          keytool -genkeypair -v \
-            -keystore android/app/upload_keystore.jks \
-            -alias upload \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass "JarobySecretShieldPass2025" \
-            -keypass "JarobySecretShieldPass2025" \
-            -dname "CN=Jaroby Shield, OU=Security, O=Jaroby, C=NO"
+          flutter --version
+          flutter build apk --release --no-tree-shake-icons
 
-          # Skriv standard key.properties som Flutter offisielt støtter
-          cat << 'EOF' > android/key.properties
-          storePassword=JarobySecretShieldPass2025
-          keyPassword=JarobySecretShieldPass2025
-          keyAlias=upload
-          storeFile=upload_keystore.jks
-          EOF
-
-      - name: Konfigurer AndroidManifest (GrapheneOS / Vanadium)
+      - name: Klargjør distribusjonsfiler
         run: |
-          python3 - << 'EOF'
-          import os
-
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f:
-                  m = f.read()
-
-              # Herding: Deaktiver backup og ukryptert trafikk
-              m = m.replace('android:allowBackup="true"', 'android:allowBackup="false"')
-              if 'android:allowBackup="false"' not in m:
-                  m = m.replace('<application', '<application android:allowBackup="false"')
-              if 'android:usesCleartextTraffic' not in m:
-                  m = m.replace('<application', '<application android:usesCleartextTraffic="false"')
-
-              # Nødvendige tillatelser (Minste privilegium)
-              perms = (
-                  '    <uses-permission android:name="android.permission.INTERNET" />\n'
-                  '    <uses-permission android:name="android.permission.CAMERA" />\n'
-                  '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
-              )
-              if 'android.permission.INTERNET' not in m:
-                  m = m.replace('<application', perms + '    <application')
-
-              # Sikker overføring til ekstern nettleser
-              queries = (
-                  '    <queries>\n'
-                  '        <intent>\n'
-                  '            <action android:name="android.intent.action.VIEW" />\n'
-                  '            <data android:scheme="https" />\n'
-                  '        </intent>\n'
-                  '        <intent>\n'
-                  '            <action android:name="android.intent.action.VIEW" />\n'
-                  '            <data android:scheme="http" />\n'
-                  '        </intent>\n'
-              )
-              if '<queries>' not in m:
-                  m = m.replace('</manifest>', queries + '</manifest>')
-
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(m)
-          EOF
-
-      - name: Konfigurer Gradle med signering og SDK-versjoner
-        run: |
-          python3 - << 'EOF'
-          import os, re
-
-          # Støtt både build.gradle og build.gradle.kts
-          for gpath in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(gpath):
-                  with open(gpath, "r", encoding="utf-8") as f:
-                      content = f.read()
-
-                  # Hev minSdk og compileSdk for kompatibilitet med moderne biblioteker
-                  content = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', content)
-                  content = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', content)
-                  content = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 21', content)
-                  content = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 21', content)
-
-                  # Koble release-bygget til debug-signeringen eller upload-nøkkelen
-                  # Dette forhindrer "signingConfig not specified"-feil i Gradle
-                  if "signingConfigs.debug" in content:
-                      content = content.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.debug")
-                  
-                  # Sørg for at release-blokken alltid bruker en gyldig signatur
-                  content = re.sub(
-                      r'buildTypes\s*\{\s*release\s*\{',
-                      'buildTypes {\n        release {\n            signingConfig signingConfigs.debug',
-                      content
-                  )
-
-                  with open(gpath, "w", encoding="utf-8") as f:
-                      f.write(content)
-          EOF
-
-      - name: Kompiler Release APK
-        run: flutter build apk --release --no-tree-shake-icons
-
-      - name: Signer med Deterministisk Keystore (apksigner)
-        run: |
-          # 1. Finn APK-filen som ble bygget
-          RAW_APK=$(find build/app/outputs/flutter-apk -name "*.apk" | head -n 1)
-          echo "Funnet APK: $RAW_APK"
-
           mkdir -p build/dist
-          FINAL_APK="build/dist/jaroby_shield.apk"
-          cp "$RAW_APK" "$FINAL_APK"
+          RAW_APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "Fant ikke app-release.apk, tilgjengelige filer:"
+            find build -maxdepth 5 -type f -name "*.apk"
+            exit 1
+          fi
 
-          # 2. Hent nyeste apksigner fra Android SDK
-          BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          
-          # 3. Signer APK på nytt med den deterministiske nøkkelen
-          $BUILD_TOOLS_DIR/apksigner sign \
-            --ks android/app/upload_keystore.jks \
-            --ks-pass pass:JarobySecretShieldPass2025 \
-            --key-pass pass:JarobySecretShieldPass2025 \
-            --ks-key-alias upload \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            "$FINAL_APK"
+          cp "$RAW_APK" build/dist/jaroby_shield.apk
+          sha256sum build/dist/jaroby_shield.apk > build/dist/jaroby_shield.apk.sha256
+          cat build/dist/jaroby_shield.apk.sha256
 
-          # 4. Verifiser signatur
-          $BUILD_TOOLS_DIR/apksigner verify --verbose "$FINAL_APK"
-
-          # 5. Generer SHA-256 for verifisering i Obtainium
-          sha256sum "$FINAL_APK" > "$FINAL_APK.sha256"
-          cat "$FINAL_APK.sha256"
-
-      - name: Publiser Release til GitHub (Obtainium)
+      - name: Publiser til GitHub Releases
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
