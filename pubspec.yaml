@@ -1,23 +1,22 @@
 name: jaroby_shield
-description: "A hardened, privacy-focused ephemeral URL security gate for Android 14+ and GrapheneOS."
-publish_to: 'none'
+description: "Hardened offline-first URL and QR threat analyzer"
+publish_to: "none"
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: ">=3.3.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  http: ^1.2.0
-  shared_preferences: ^2.2.2
-  url_launcher: ^6.2.5
-  mobile_scanner: ^5.0.0
+  http: ^1.2.1
+  url_launcher: ^6.3.0
+  mobile_scanner: ^5.2.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^3.0.0
+  flutter_lints: ^4.0.0
 
 flutter:
   uses-material-design: true
