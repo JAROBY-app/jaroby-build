@@ -1,5 +1,5 @@
 name: jaroby_shield
-description: "Hardened offline-first URL and QR threat analyzer"
+description: "Hardened offline-first threat analyzer"
 publish_to: "none"
 version: 1.0.0+1
 
@@ -11,7 +11,6 @@ dependencies:
     sdk: flutter
   http: ^1.2.1
   url_launcher: ^6.3.0
-  mobile_scanner: ^5.2.3
 
 dev_dependencies:
   flutter_test:
