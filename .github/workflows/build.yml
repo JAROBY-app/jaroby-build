@@ -18,148 +18,95 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Source Code
+      - name: Sjekk ut kildekode
         uses: actions/checkout@v4
 
-      - name: Set up Java Development Kit (JDK 17)
-        uses: actions/setup-java@v4
+      - name: Sett opp Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Flutter
+      - name: Sett opp Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
-      - name: Verify Flutter & Fetch Dependencies
+      - name: Generer rent Android-skjelett
         run: |
-          flutter --version
+          mkdir -p /tmp/backup
+          cp pubspec.yaml /tmp/backup/
+          cp -r lib /tmp/backup/
+          
+          # Tvinger frem et rent Groovy-basert oppsett for maksimal kompatibilitet
+          flutter create --platforms=android --org com.jaroby.shield -a java .
+          
+          cp /tmp/backup/pubspec.yaml .
+          rm -rf lib
+          cp -r /tmp/backup/lib .
           flutter pub get
 
-      - name: Non-destructive Android Skeleton Generation
+      - name: Konfigurer fast deterministisk Keystore (Obtainium)
         run: |
-          if [ ! -d "android" ]; then
-            echo "Generating clean Android wrapper..."
-            cp pubspec.yaml pubspec.yaml.bak
-            flutter create --platforms=android --org com.jaroby.shield .
-            mv pubspec.yaml.bak pubspec.yaml
-            flutter pub get
-          fi
-
-      - name: Configure Deterministic Release Signing Keystore
-        run: |
-          KEYSTORE_PATH="android/app/release.keystore"
-          if [ ! -f "$KEYSTORE_PATH" ]; then
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_PATH" \
-              -alias jaroby_release_key \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "JarobyDeterministicBuildSecret2025" \
-              -keypass "JarobyDeterministicBuildSecret2025" \
-              -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
-          fi
+          KEYSTORE="android/app/jaroby_release.keystore"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -alias jaroby_release_key \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "JarobyDeterministicBuildSecret2025" \
+            -keypass "JarobyDeterministicBuildSecret2025" \
+            -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
 
           cat << 'EOF' > android/key.properties
           storePassword=JarobyDeterministicBuildSecret2025
           keyPassword=JarobyDeterministicBuildSecret2025
           keyAlias=jaroby_release_key
-          storeFile=release.keystore
+          storeFile=jaroby_release.keystore
           EOF
 
-      - name: Harden AndroidManifest and Build Configurations
+      - name: Konfigurer Gradle og Manifest for GrapheneOS
         run: |
-          APP_BUILD_GRADLE="android/app/build.gradle"
-          APP_BUILD_GRADLE_KTS="android/app/build.gradle.kts"
-
-          # Håndter minSdk for både Groovy og Kotlin DSL
-          if [ -f "$APP_BUILD_GRADLE" ]; then
-            sed -i 's/minSdkVersion.*/minSdkVersion 21/g' "$APP_BUILD_GRADLE"
-            sed -i 's/minSdk =.*/minSdk = 21/g' "$APP_BUILD_GRADLE"
-            
-            # Koble til release-signering i Groovy dersom det mangler
-            if ! grep -q "signingConfigs.release" "$APP_BUILD_GRADLE"; then
-              cat << 'EOF' > patch_signing.py
-              with open("android/app/build.gradle", "r") as f:
-                  content = f.read()
-
-              signing_code = """    signingConfigs {
-                  release {
-                      storeFile file("release.keystore")
-                      storePassword "JarobyDeterministicBuildSecret2025"
-                      keyAlias "jaroby_release_key"
-                      keyPassword "JarobyDeterministicBuildSecret2025"
-                  }
-              }\n"""
-              if "buildTypes {" in content:
-                  content = content.replace("buildTypes {", signing_code + "    buildTypes {")
-                  content = content.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
-                  with open("android/app/build.gradle", "w") as f:
-                      f.write(content)
-              EOF
-              python3 patch_signing.py
-              rm -f patch_signing.py
-            fi
-          fi
-
-          if [ -f "$APP_BUILD_GRADLE_KTS" ]; then
-            sed -i 's/minSdk =.*/minSdk = 21/g' "$APP_BUILD_GRADLE_KTS"
-          fi
-
+          GRADLE_FILE="android/app/build.gradle"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            # Nødvendige rettigheter
-            sed -i '/<manifest/a \    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />' "$MANIFEST"
-            
-            # Herding av application-tag
-            sed -i 's/android:allowBackup="true"/android:allowBackup="false"/g' "$MANIFEST"
-            if ! grep -q 'android:usesCleartextTraffic' "$MANIFEST"; then
-              sed -i 's/<application/<application android:usesCleartextTraffic="false" android:allowBackup="false"/g' "$MANIFEST"
-            fi
 
-            # Injiser queries for nettleserstøtte i Vanadium (GrapheneOS)
-            if ! grep -q '<queries>' "$MANIFEST"; then
-              cat << 'EOF' > patch_manifest.py
-              with open("android/app/src/main/AndroidManifest.xml", "r") as f:
-                  content = f.read()
+          # 1. Sett minSdk til 21 (påkrevd for kamera og sikkerhet)
+          sed -i 's/minSdkVersion .*/minSdkVersion 21/g' "$GRADLE_FILE" || true
+          sed -i 's/minSdk = .*/minSdk = 21/g' "$GRADLE_FILE" || true
 
-              queries_block = """    <queries>
-                  <intent>
-                      <action android:name="android.intent.action.VIEW" />
-                      <category android:name="android.intent.category.BROWSABLE" />
-                      <data android:scheme="https" />
-                  </intent>
-                  <intent>
-                      <action android:name="android.intent.action.VIEW" />
-                      <category android:name="android.intent.category.BROWSABLE" />
-                      <data android:scheme="http" />
-                  </intent>
-              </queries>
-              </manifest>"""
-              content = content.replace("</manifest>", queries_block)
-              with open("android/app/src/main/AndroidManifest.xml", "w") as f:
-                  f.write(content)
-              EOF
-              python3 patch_manifest.py
-              rm -f patch_manifest.py
-            fi
-          fi
+          # 2. Koble signingConfigs.release til build.gradle
+          sed -i '/android {/a \
+          signingConfigs {\
+              release {\
+                  storeFile file("jaroby_release.keystore")\
+                  storePassword "JarobyDeterministicBuildSecret2025"\
+                  keyAlias "jaroby_release_key"\
+                  keyPassword "JarobyDeterministicBuildSecret2025"\
+              }\
+          }' "$GRADLE_FILE"
+          sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.release/g' "$GRADLE_FILE"
 
-      - name: Compile Universal Release APK
-        run: flutter build apk --release
+          # 3. Injiser tillatelser for kamera og internett
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />' "$MANIFEST"
 
-      - name: Prepare Clean Release Binary
+          # 4. OS-herding i AndroidManifest.xml (ingen ukryptert trafikk, ingen ADB-backup)
+          sed -i 's/<application/<application android:allowBackup="false" android:usesCleartextTraffic="false"/g' "$MANIFEST"
+
+          # 5. Queries for å tillate åpning av eksterne nettlesere (Vanadium)
+          sed -i '/<\/manifest>/i \    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="http" />\n        </intent>\n    </queries>' "$MANIFEST"
+
+      - name: Bygg Release APK
+        run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Klargjør publiseringsfil
         run: |
           mkdir -p build/dist
           cp build/app/outputs/flutter-apk/app-release.apk build/dist/jaroby_shield.apk
           sha256sum build/dist/jaroby_shield.apk > build/dist/jaroby_shield.apk.sha256
-          echo "SHA256 sjekksum:"
-          cat build/dist/jaroby_shield.apk.sha256
 
-      - name: Publish GitHub Release (Compatible with Obtainium)
+      - name: Publiser til GitHub Releases (Obtainium)
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
