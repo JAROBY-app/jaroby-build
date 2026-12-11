@@ -22,13 +22,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Sett opp Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Sett opp Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Sett opp Flutter
         uses: subosito/flutter-action@v2
@@ -115,9 +112,9 @@ jobs:
                       f.write(content)
           PYEOF
 
-      - name: Kompiler Release APK (Uten signering)
+      - name: Kompiler Release APK
         run: |
-          flutter build apk --release --no-tree-shake-icons --verbose
+          flutter build apk --release --no-tree-shake-icons
 
       - name: Deterministisk signering med apksigner
         run: |
@@ -134,7 +131,7 @@ jobs:
             -keypass "JarobyDeterministicBuildSecret2025" \
             -dname "CN=Jaroby Shield, OU=Hardened Security, O=Jaroby, C=NO"
 
-          # 2. Finn nyeste apksigner og zipalign i Android SDK
+          # 2. Bruk de innebygde Android SDK Build-Tools på GitHub Runner
           BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
@@ -143,15 +140,13 @@ jobs:
           mkdir -p build/dist
           ALIGNED_APK="build/dist/jaroby_shield.apk"
 
-          # 3. Juster og signer APK
-          # Hvis appen allerede er zip-aligned, kopieres den direkte
+          # 3. Klargjør og signer APK
           if ! $ZIPALIGN -c 4 "$RAW_APK"; then
             $ZIPALIGN -f -p 4 "$RAW_APK" "$ALIGNED_APK"
           else
             cp "$RAW_APK" "$ALIGNED_APK"
           fi
 
-          # Signer direkte med v2/v3-signatur
           $APKSIGNER sign \
             --ks "$KEYSTORE_FILE" \
             --ks-pass pass:JarobyDeterministicBuildSecret2025 \
@@ -159,12 +154,12 @@ jobs:
             --ks-key-alias jaroby_shield_key \
             "$ALIGNED_APK"
 
-          # Verifiser signaturen
+          # Verifiser signaturen (V2/V3)
           $APKSIGNER verify --verbose "$ALIGNED_APK"
 
-          # Generer kontrollsum
+          # Generer kontrollsum for Obtainium / manuell verifisering
           sha256sum "$ALIGNED_APK" > "$ALIGNED_APK.sha256"
-          echo "Beregnet SHA-256 for release:"
+          echo "SHA-256 for release:"
           cat "$ALIGNED_APK.sha256"
 
       - name: Publiser Release til GitHub (Obtainium)
