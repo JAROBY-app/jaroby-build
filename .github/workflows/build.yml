@@ -75,23 +75,33 @@ jobs:
           APP_BUILD_GRADLE="android/app/build.gradle"
           APP_BUILD_GRADLE_KTS="android/app/build.gradle.kts"
 
-          # Håndter både Groovy og Kotlin DSL for minSdk / signing
+          # Håndter minSdk for både Groovy og Kotlin DSL
           if [ -f "$APP_BUILD_GRADLE" ]; then
             sed -i 's/minSdkVersion.*/minSdkVersion 21/g' "$APP_BUILD_GRADLE"
             sed -i 's/minSdk =.*/minSdk = 21/g' "$APP_BUILD_GRADLE"
             
-            # Koble til signaturnøkkel i Groovy dersom det mangler
+            # Koble til release-signering i Groovy dersom det mangler
             if ! grep -q "signingConfigs.release" "$APP_BUILD_GRADLE"; then
-              sed -i '/buildTypes {/i \
-    signingConfigs {\
-        release {\
-            storeFile file("release.keystore")\
-            storePassword "JarobyDeterministicBuildSecret2025"\
-            keyAlias "jaroby_release_key"\
-            keyPassword "JarobyDeterministicBuildSecret2025"\
-        }\
-    }' "$APP_BUILD_GRADLE"
-              sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.release/g' "$APP_BUILD_GRADLE"
+              cat << 'EOF' > patch_signing.py
+              with open("android/app/build.gradle", "r") as f:
+                  content = f.read()
+
+              signing_code = """    signingConfigs {
+                  release {
+                      storeFile file("release.keystore")
+                      storePassword "JarobyDeterministicBuildSecret2025"
+                      keyAlias "jaroby_release_key"
+                      keyPassword "JarobyDeterministicBuildSecret2025"
+                  }
+              }\n"""
+              if "buildTypes {" in content:
+                  content = content.replace("buildTypes {", signing_code + "    buildTypes {")
+                  content = content.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+                  with open("android/app/build.gradle", "w") as f:
+                      f.write(content)
+              EOF
+              python3 patch_signing.py
+              rm -f patch_signing.py
             fi
           fi
 
@@ -101,30 +111,40 @@ jobs:
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
-            # Legg til tillatelser
+            # Nødvendige rettigheter
             sed -i '/<manifest/a \    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />' "$MANIFEST"
             
-            # Sikre lukkede sikkerhetspolicyer i <application>
+            # Herding av application-tag
             sed -i 's/android:allowBackup="true"/android:allowBackup="false"/g' "$MANIFEST"
             if ! grep -q 'android:usesCleartextTraffic' "$MANIFEST"; then
               sed -i 's/<application/<application android:usesCleartextTraffic="false" android:allowBackup="false"/g' "$MANIFEST"
             fi
 
-            # Injiser <queries> for ekstern nettleserstøtte under Android 11+ (API 30+)
+            # Injiser queries for nettleserstøtte i Vanadium (GrapheneOS)
             if ! grep -q '<queries>' "$MANIFEST"; then
-              sed -i '/<\/manifest>/i \
-    <queries>\
-        <intent>\
-            <action android:name="android.intent.action.VIEW" />\
-            <category android:name="android.intent.category.BROWSABLE" />\
-            <data android:scheme="https" />\
-        </intent>\
-        <intent>\
-            <action android:name="android.intent.action.VIEW" />\
-            <category android:name="android.intent.category.BROWSABLE" />\
-            <data android:scheme="http" />\
-        </intent>\
-    </queries>' "$MANIFEST"
+              cat << 'EOF' > patch_manifest.py
+              with open("android/app/src/main/AndroidManifest.xml", "r") as f:
+                  content = f.read()
+
+              queries_block = """    <queries>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="https" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="http" />
+                  </intent>
+              </queries>
+              </manifest>"""
+              content = content.replace("</manifest>", queries_block)
+              with open("android/app/src/main/AndroidManifest.xml", "w") as f:
+                  f.write(content)
+              EOF
+              python3 patch_manifest.py
+              rm -f patch_manifest.py
             fi
           fi
 
